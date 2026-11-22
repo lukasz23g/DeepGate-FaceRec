@@ -1,6 +1,7 @@
 """Dataset loaders, image transforms, and identity-aware PK batch sampling."""
 
 from collections.abc import Iterator, Sequence
+from random import Random
 from typing import Protocol
 
 import torchvision.transforms as transforms
@@ -38,7 +39,18 @@ def get_train_transforms(
           aligns input pixel distributions with pretrained ``resnet18`` and
           ``mobilenet_v3_small`` backbones.
     """
-    raise NotImplementedError
+    transformations = transforms.Compose(
+        [
+            transforms.Resize(image_size),  # resize to the given H x W
+            transforms.RandomHorizontalFlip(p=0.5),  # reflect horizontally with p=0.5
+            transforms.ColorJitter(
+                brightness=0.1, contrast=0.1
+            ),  # modify brightness and contrast
+            transforms.ToTensor(),  # convert to tensor with size 3 x H x W
+            transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
+        ]
+    )
+    return transformations
 
 
 def get_eval_transforms(
@@ -56,7 +68,14 @@ def get_eval_transforms(
         - **Determinism:** Random augmentations are omitted so gallery templates and probe
           queries map to reproducible points on the embedding hypersphere.
     """
-    raise NotImplementedError
+    transformations = transforms.Compose(
+        [
+            transforms.Resize(image_size),  # resize to the given H x W
+            transforms.ToTensor(),  # convert to tensor with size 3 x H x W
+            transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
+        ]
+    )
+    return transformations
 
 
 def build_identity_index_map(dataset: _HasTargets) -> dict[int, list[int]]:
@@ -69,7 +88,14 @@ def build_identity_index_map(dataset: _HasTargets) -> dict[int, list[int]]:
     Returns:
         Dictionary mapping ``identity_id -> list[dataset_index]``.
     """
-    raise NotImplementedError
+    index_map: dict[int, list[int]] = {}
+
+    for i, label in enumerate(dataset.targets):
+        if label not in index_map:  # if label not in 'index map' create its key and empty list
+            index_map[label] = []
+        index_map[label].append(i)  # add index to the list corresponding to the given label
+
+    return index_map
 
 
 class PKBatchSampler(Sampler[list[int]]):
@@ -111,12 +137,39 @@ class PKBatchSampler(Sampler[list[int]]):
         seed: int | None = None,
     ) -> None:
         """Init the PKBatchSampler."""
-        raise NotImplementedError
+        if (
+            p <= 1
+            or k <= 1
+            or (batches_per_epoch is not None and batches_per_epoch <= 0)
+            or len(identity_to_indices) < p
+            or not all(identity_to_indices.values())  # check if any list is empty
+        ):
+            raise ValueError("Invalid sampler parameters or empty identity index list.")
+
+        self.identity_to_indices = identity_to_indices
+        self.p = p
+        self.k = k
+        if batches_per_epoch is not None:
+            self.batches_per_epoch = batches_per_epoch
+        else:
+            self.batches_per_epoch = max(1, len(self.identity_to_indices) // self.p)
+
+        self.rng = Random(seed)
 
     def __len__(self) -> int:
         """Returns the total number of batches in one epoch."""
-        raise NotImplementedError
+        return self.batches_per_epoch
 
     def __iter__(self) -> Iterator[list[int]]:
         """Yields batches of dataset indices of length ``P * K``."""
-        raise NotImplementedError
+        for _ in range(self.batches_per_epoch):
+            batch = []
+
+            batch_people = self.rng.sample(list(self.identity_to_indices), self.p)
+            for person in batch_people:
+                if len(self.identity_to_indices[person]) >= self.k:
+                    batch += self.rng.sample(self.identity_to_indices[person], self.k)
+                else:
+                    batch += self.rng.choices(self.identity_to_indices[person], k=self.k)
+
+            yield batch
