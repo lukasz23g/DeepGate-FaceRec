@@ -113,7 +113,7 @@ def mine_semi_hard_triplets(
     if embeddings.ndim != 2:
         raise ValueError("Embeddings must be 2-dimensional tensor!")
     elif labels.ndim != 1:
-        raise ValueError("Labels bust be 1-dimensional tensor!")
+        raise ValueError("Labels must be 1-dimensional tensor!")
     elif embeddings.size(0) != labels.size(0):
         raise ValueError(
             f"Embeddings shape: {embeddings.shape}"
@@ -124,53 +124,46 @@ def mine_semi_hard_triplets(
     elif fallback not in ["hardest", "none"]:
         raise ValueError("Invalid fallback! Must be in ['hardest', 'none']!")
 
-    distances = compute_pairwise_distances(embeddings=embeddings)  # (B, B) pairwise distances
-    pos_mask, neg_mask = get_anchor_positive_and_negative_masks(labels=labels)  # (B, B), (B, B)
+    if embeddings.size(0) == 0:  # trivial escape if batch is empty
+        return embeddings, embeddings, embeddings
 
-    anchor_indices = []
-    selected_positive_indices = []
-    selected_negative_indices = []
+    # embeddings are from NNs, but no need for gradients here
+    with torch.no_grad():
+        # Squared distances and valid pair masks for the whole batch
+        distances = compute_pairwise_distances(embeddings, squared=True)  # (B, B)
+        pos_mask, neg_mask = get_anchor_positive_and_negative_masks(labels)  # 2x(B, B)
 
-    for i in range(embeddings.size(0)):
-        positive_indices = torch.where(pos_mask[i])[
-            0
-        ]  # all photos in batch with the same label
+        # Indices of all valid anchor-positive pairs (order matters)
+        a, p = pos_mask.nonzero(as_tuple=True)
+        # a - idx along axis=0 where pos_mask==True -> anchors
+        # p - idx along axis=1 where pos_mask==True -> positives
+        # a[q] and p[q] form pair q
+        d_ap = distances[a, p][:, None]  # (Q, 1) dist. for all anchor-positive pairs
+        d_an = distances[a]  # (Q, B) dist. anchors to all batch samples
+        is_negative = neg_mask[a]  # (Q, B) saples w/ label other than the anchor
 
-        for j in positive_indices:
-            d_ap = distances[i, j]
+        # Find negatives strictly inside the semi-hard margin
+        # other labeled than anchors & further than d_ap & closer than d_ap+margin
+        semi_hard = is_negative & (d_an > d_ap) & (d_an < d_ap + margin)
 
-            semi_hard_mask = (
-                neg_mask[i]  # photos with different labels
-                & (distances[i] > d_ap)  # distance requirements
-                & (distances[i] < d_ap + margin)
-            )
+        # whether each anchor-positive pair has a semi-hard negative
+        has_semi_hard = semi_hard.any(dim=1)
 
-            semi_hard_indices = torch.where(semi_hard_mask)[0]
+        # select the closest semi-hard negative for each anchor
+        n = d_an.masked_fill(~semi_hard, torch.inf).argmin(dim=1)
 
-            if semi_hard_indices.numel() > 0:  # if there are some semi-hard examples
-                k = semi_hard_indices[
-                    torch.argmin(distances[i, semi_hard_indices])  # chose the smallest one
-                ]
+        if fallback == "hardest":
+            # Find the closest negative for each anchor (not necessarily semi-hard)
+            closest = distances.masked_fill(~neg_mask, torch.inf).argmin(dim=1)
 
-            elif fallback == "hardest":
-                negative_indices = torch.where(neg_mask[i])[0]  # all samples with diff. labels
+            # select semi-hard negative if exists, else select closest in general
+            n = torch.where(has_semi_hard, n, closest[a])
 
-                if negative_indices.numel() == 0:
-                    continue
+            # # Keep pairs whose anchor has at least one negative
+            keep = neg_mask.any(dim=1)[a]
 
-                k = negative_indices[
-                    torch.argmin(distances[i, negative_indices])  # one closest to the anchor
-                ]
+        else:  # if fallback=="none"
+            keep = has_semi_hard  # Skip pairs without a semi-hard negative
 
-            else:  # when fallback == 'none'
-                continue  # just skip
-
-            anchor_indices.append(i)
-            selected_positive_indices.append(int(j.item()))  # j.item(): save number no tensor
-            selected_negative_indices.append(int(k.item()))  # k.item(): save number no tensor
-
-    anchors = embeddings[anchor_indices]
-    positives = embeddings[selected_positive_indices]
-    negatives = embeddings[selected_negative_indices]
-
-    return anchors, positives, negatives
+    # select anchors, positives and negatives, using masks
+    return embeddings[a[keep]], embeddings[p[keep]], embeddings[n[keep]]
