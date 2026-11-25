@@ -47,33 +47,43 @@ class FaceEmbeddingNet(nn.Module):
         """
         super().__init__()
         self.backbone_name = backbone
-        self.embedding_dim: int = embedding_dim     # number of output features per photo
-        self.pretrained: bool = pretrained      # load pretrained weights
-        self.freeze_backbone: bool = freeze_backbone     # freeze backbone weights and train the classifier only
+        self.embedding_dim: int = embedding_dim  # number of output features per photo
+        self.pretrained: bool = pretrained  # load pretrained weights
+        self.freeze_backbone: bool = (
+            freeze_backbone  # freeze backbone weights and train the classifier only
+        )
 
-        if self.backbone_name == "resnet18":    # load resnet18 backbone /w or /wout weights
+        if self.backbone_name == "resnet18":  # load resnet18 backbone /w or /wout weights
             self.backbone_net = models.resnet18(
                 weights=models.ResNet18_Weights.DEFAULT if pretrained else None
             )
 
-            classifier_in_feat = self.backbone_net.fc.in_features    # default classifier in features
-            self.backbone_net.fc = nn.Identity()     # replace default classifier with identity
+            classifier_in_feat = (
+                self.backbone_net.fc.in_features
+            )  # default classifier in features
+            self.backbone_net.fc = nn.Identity()  # replace default classifier with identity
 
-        elif self.backbone_name == "mobilenet_v3_small":    # load mobilenet backbone /w or /wout weights
+        elif (
+            self.backbone_name == "mobilenet_v3_small"
+        ):  # load mobilenet backbone /w or /wout weights
             self.backbone_net = models.mobilenet_v3_small(
                 weights=models.MobileNet_V3_Small_Weights.DEFAULT if pretrained else None
             )
 
-            classifier_in_feat = self.backbone_net.classifier[0].in_features    # default classifier in features
-            self.backbone_net.classifier = nn.Identity()      # replace default classifier with identity
+            classifier_in_feat = self.backbone_net.classifier[
+                0
+            ].in_features  # default classifier in features
+            self.backbone_net.classifier = (
+                nn.Identity()
+            )  # replace default classifier with identity
 
-        else:       # any other backbone name passed
+        else:  # any other backbone name passed
             raise ValueError("Model should be 'resnet18' or 'mobilenet_v3_small'.")
 
         if freeze_backbone:
-            self.backbone_net.eval()    # freeze batchnorm weigths, don't use dropouts
+            self.backbone_net.eval()  # freeze batchnorm weigths, don't use dropouts
             for parameter in self.backbone_net.parameters():
-                parameter.requires_grad_(False)     # switch off gradient calc and updates
+                parameter.requires_grad_(False)  # switch off gradient calc and updates
 
         # custom projection_ head with 2 linear layers and ReLU between
         self.embedding_head = nn.Sequential(
@@ -92,7 +102,7 @@ class FaceEmbeddingNet(nn.Module):
         """Set training mode while keeping a frozen backbone in evaluation mode."""
         super().train(mode)
 
-        if self.freeze_backbone:    # keep backbone in eval() mode
+        if self.freeze_backbone:  # keep backbone in eval() mode
             self.backbone_net.eval()
 
         return self
@@ -108,5 +118,7 @@ class FaceEmbeddingNet(nn.Module):
         """
         x = self.backbone_net(x)
         x = self.embedding_head(x)
-        x = torch.nn.functional.normalize(x, p=2, dim=1) # dim=1 - normalize each row independently
+        x = torch.nn.functional.normalize(
+            x, p=2, dim=1
+        )  # dim=1 - normalize each row independently
         return x
