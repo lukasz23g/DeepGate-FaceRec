@@ -165,11 +165,11 @@ class PKBatchSampler(Sampler[list[int]]):
         for _ in range(self.batches_per_epoch):
             batch = []
 
-            batch_people = self.rng.sample(list(self.identity_to_indices), self.p)
+            batch_people = self.rng.sample(list(self.identity_to_indices), self.p)      # select p people for batch
             for person in batch_people:
-                if len(self.identity_to_indices[person]) >= self.k:
-                    batch += self.rng.sample(self.identity_to_indices[person], self.k)
-                else:
-                    batch += self.rng.choices(self.identity_to_indices[person], k=self.k)
+                if len(self.identity_to_indices[person]) >= self.k:     # if a person has >=k photos
+                    batch += self.rng.sample(self.identity_to_indices[person], self.k)   # select k photos of one person without repetitions 
+                else:     # if a person has <k photos
+                    batch += self.rng.choices(self.identity_to_indices[person], k=self.k)   # select k photos of one person with repetitions
 
             yield batch
