@@ -1,9 +1,10 @@
 """Embedding models for face recognition and deep metric learning."""
 
-from typing import Literal
+from typing import Literal, Self
 
 import torch
 import torch.nn as nn
+import torchvision.models as models
 
 
 class FaceEmbeddingNet(nn.Module):
@@ -15,8 +16,8 @@ class FaceEmbeddingNet(nn.Module):
     Attributes:
         backbone_name: Name of the convolutional architecture.
         embedding_dim: Dimensionality of the target metric space (d).
-        backbone: The feature extraction network.
-        projection_head: Linear layer mapping backbone features to embedding_dim.
+        backbone_net: The feature extraction network.
+        embedding_head: 2-Linear layer mapping backbone features to embedding_dim.
 
     Note:
         The models backbone can be taken from torchvision,
@@ -44,7 +45,56 @@ class FaceEmbeddingNet(nn.Module):
             pretrained: If True, initializes with ImageNet pre-trained weights.
             freeze_backbone: If True, freezes backbone layers and trains only the head.
         """
-        raise NotImplementedError
+        super().__init__()
+        self.backbone_name = backbone
+        self.embedding_dim: int = embedding_dim
+        self.pretrained: bool = pretrained
+        self.freeze_backbone: bool = freeze_backbone
+
+        if self.backbone_name == "resnet18":
+            self.backbone_net = models.resnet18(
+                weights=models.ResNet18_Weights.DEFAULT if pretrained else None
+            )
+
+            classifier_in_feat = self.backbone_net.fc.in_features
+            self.backbone_net.fc = nn.Identity()
+
+        elif self.backbone_name == "mobilenet_v3_small":
+            self.backbone_net = models.mobilenet_v3_small(
+                weights=models.MobileNet_V3_Small_Weights.DEFAULT if pretrained else None
+            )
+
+            classifier_in_feat = self.backbone_net.classifier[0].in_features
+            self.backbone_net.classifier = nn.Identity()
+
+        else:
+            raise ValueError("Model should be 'resnet18' or 'mobilenet_v3_small'.")
+
+        if freeze_backbone:
+            self.backbone_net.eval()
+            for parameter in self.backbone_net.parameters():
+                parameter.requires_grad_(False)
+
+        self.embedding_head = nn.Sequential(
+            nn.Linear(
+                in_features=classifier_in_feat,
+                out_features=(self.embedding_dim + classifier_in_feat) // 2,
+            ),
+            nn.ReLU(),
+            nn.Linear(
+                in_features=(self.embedding_dim + classifier_in_feat) // 2,
+                out_features=self.embedding_dim,
+            ),
+        )
+
+    def train(self, mode: bool = True) -> Self:
+        """Set training mode while keeping a frozen backbone in evaluation mode."""
+        super().train(mode)
+
+        if self.freeze_backbone:
+            self.backbone_net.eval()
+
+        return self
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Extracts and L2-normalizes face embeddings.
@@ -55,4 +105,7 @@ class FaceEmbeddingNet(nn.Module):
         Returns:
             L2-normalized embeddings of shape (B, embedding_dim).
         """
-        raise NotImplementedError
+        x = self.backbone_net(x)
+        x = self.embedding_head(x)
+        x = torch.nn.functional.normalize(x, p=2, dim=1)
+        return x
