@@ -91,8 +91,8 @@ def build_identity_index_map(dataset: _HasTargets) -> dict[int, list[int]]:
     index_map: dict[int, list[int]] = {}
 
     for i, label in enumerate(dataset.targets):
-        if label not in index_map:  # if label not in 'index map' create its key and empty list
-            index_map[label] = []
+        if label not in index_map:  # if label not in 'index map'
+            index_map[label] = []  # create its key and empty list
         index_map[label].append(i)  # add index to the list corresponding to the given label
 
     return index_map
@@ -165,11 +165,13 @@ class PKBatchSampler(Sampler[list[int]]):
         for _ in range(self.batches_per_epoch):
             batch = []
 
-            batch_people = self.rng.sample(list(self.identity_to_indices), self.p)      # select p people for batch
+            # select p people for batch
+            batch_people = self.rng.sample(list(self.identity_to_indices), self.p)
             for person in batch_people:
-                if len(self.identity_to_indices[person]) >= self.k:     # if a person has >=k photos
-                    batch += self.rng.sample(self.identity_to_indices[person], self.k)   # select k photos of one person without repetitions 
-                else:     # if a person has <k photos
-                    batch += self.rng.choices(self.identity_to_indices[person], k=self.k)   # select k photos of one person with repetitions
-
+                if len(self.identity_to_indices[person]) >= self.k:  # if person has >=k photos
+                    # select k photos of one person without repetitions
+                    batch += self.rng.sample(self.identity_to_indices[person], self.k)
+                else:  # if a person has <k photos
+                    # select k photos of one person with repetitions
+                    batch += self.rng.choices(self.identity_to_indices[person], k=self.k)
             yield batch
