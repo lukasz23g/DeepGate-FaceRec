@@ -1,10 +1,10 @@
 """Implements functions useful for model training and validation."""
 
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Literal
 
 import torch
-from torch.utils.data import DataLoader
 
 from src.losses import TripletMarginLoss
 from src.metrics import (
@@ -18,7 +18,7 @@ from src.models import FaceEmbeddingNet
 
 def train_one_epoch(
     model: FaceEmbeddingNet,
-    train_loader: DataLoader,
+    train_loader: Iterable[tuple[torch.Tensor, torch.Tensor]],
     optimizer: torch.optim.Optimizer,
     loss_fn: TripletMarginLoss,
     device: torch.device,
@@ -28,7 +28,7 @@ def train_one_epoch(
     """Train the model for one epoch using semi-hard triplet mining.
 
     Args:
-        model: Face embedding model to train.
+        model: Face embedding model to train. Should be moved to `device`.
         train_loader: DataLoader yielding batches of images and identity labels.
         optimizer: Optimizer used to update model parameters.
         loss_fn: Triplet loss used to calculate the training loss.
@@ -40,19 +40,94 @@ def train_one_epoch(
         Dictionary containing training statistics for the epoch, including
         average loss, number of selected triplets, number of active triplets
         and number of batches skipped because no triplets were found.
+
+    Raises:
+        ValueError: If the mining and loss margins differ, or if no triplets
+        are found during the entire epoch.
     """
-    raise NotImplementedError
+    if margin != loss_fn.margin:
+        raise ValueError("The mining margin must match loss_fn.margin.")
+
+    model.train()  # set model in train mode
+
+    # counters for stats
+    total_loss = 0.0
+    total_triplets = 0
+    active_triplets = 0
+    skipped_batches = 0
+
+    for images, labels in train_loader:
+        images = images.to(device)
+        labels = labels.to(device)
+
+        optimizer.zero_grad()
+
+        embeddings = model(images)  # calculate embeddings
+
+        # select triplets for model training
+        anchors, positives, negatives = mine_semi_hard_triplets(
+            embeddings=embeddings,
+            labels=labels,
+            margin=margin,
+            fallback=fallback,
+        )
+
+        num_triplets = anchors.size(0)  # number of selected triplets from batch
+
+        if num_triplets == 0:  # if no valid triplets were found
+            skipped_batches += 1
+            continue
+
+        loss = loss_fn(anchors, positives, negatives)
+
+        # We always use the mean loss per triplet for the optimizer step,
+        # so we bring the loss to "mean" mode.
+        if loss_fn.reduction == "sum":  # calculate mean from the sum
+            mean_loss = loss / num_triplets
+        elif loss_fn.reduction == "none":
+            mean_loss = loss.mean()  # calculate mean of three individual values
+        else:
+            mean_loss = loss  # continue if loss already is "mean"
+
+        # Count active triplets before updating the model.
+        # This block could be replaced with TripletLossMargin with reduction="none"
+        # but it is faster and ledd memory demanding to calculate it directly
+        with torch.no_grad():
+            positive_distances = ((anchors - positives) ** 2).sum(dim=1)
+            negative_distances = ((anchors - negatives) ** 2).sum(dim=1)
+            violations = positive_distances - negative_distances + margin  # loss from triplets
+            # count triplets with positive component to loss
+            active_triplets += int((violations > 0).sum().item())
+
+        mean_loss.backward()
+        optimizer.step()
+
+        # Convert the batch mean back to a sum to calculate the epoch mean per triplet
+        total_loss += mean_loss.item() * num_triplets
+        total_triplets += num_triplets
+
+    # The epoch mean is undefined if no triplets were found
+    if total_triplets == 0:
+        raise ValueError("No triplets were found during the training epoch.")
+
+    return {
+        # Divide the total loss by the total number of triplets in the epoch
+        "mean_loss": total_loss / total_triplets,
+        "total_triplets": total_triplets,  # all triplets found in all batches
+        "active_triplets": active_triplets,  # triplets with positive loss component
+        "skipped_batches": skipped_batches,  # batches with no triplets found
+    }
 
 
 def extract_embeddings(
     model: FaceEmbeddingNet,
-    data_loader: DataLoader,
+    data_loader: Iterable[tuple[torch.Tensor, torch.Tensor]],
     device: torch.device,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Extract face embeddings and identity labels from a dataset.
 
     Args:
-        model: Face embedding model used to extract embeddings.
+        model: Face embedding model used to extract embeddings. Should be on `device`.
         data_loader: DataLoader yielding batches of images and identity labels.
         device: Device used for model inference, such as CPU or CUDA.
 
@@ -60,13 +135,38 @@ def extract_embeddings(
         A tuple ``(embeddings, labels)`` containing:
             - embeddings: Tensor of shape ``(N, d)``.
             - labels: Tensor of shape ``(N,)`` corresponding to the embeddings.
+
+    Raises:
+        ValueError: If the data loader contains no batches.
     """
-    raise NotImplementedError
+    # assume the trained model and we just want to extract embeddings
+    model.eval()
+
+    embedding_batches = []
+    label_batches = []
+
+    with torch.no_grad():
+        for images, labels in data_loader:
+            images = images.to(device)
+
+            embeddings = model(images)
+
+            embedding_batches.append(embeddings.cpu())  # save in list on cpu
+            label_batches.append(labels.cpu())
+
+    if not embedding_batches:  # if the batch is empty
+        raise ValueError("Cannot extract embeddings from an empty data loader.")
+
+    # concatenate batches data into single big tensors, keep them on cpu
+    all_embeddings = torch.cat(embedding_batches, dim=0)
+    all_labels = torch.cat(label_batches, dim=0)
+
+    return all_embeddings, all_labels
 
 
 def validate(
     model: FaceEmbeddingNet,
-    val_loader: DataLoader,
+    val_loader: Iterable[tuple[torch.Tensor, torch.Tensor]],
     device: torch.device,
     num_pairs: int = 1000,
     seed: int = 42,
@@ -89,13 +189,36 @@ def validate(
         ValueError: If evaluation pairs cannot be generated from the dataset
             or if num_pairs is invalid.
     """
-    raise NotImplementedError
+    # extract embeddings for the validation set
+    embeddings, labels = extract_embeddings(
+        model=model,
+        data_loader=val_loader,
+        device=device,
+    )
+
+    # Sample pairs and compute their squared distances and match labels
+    # function from metrics.py, originally impemented
+    distances, actual_matches = generate_evaluation_pairs(
+        embeddings=embeddings,
+        labels=labels,
+        num_pairs=num_pairs,
+        seed=seed,
+    )
+
+    # Calculate verification metrics from pair distances and match labels
+    # function from metrics.py, originally impemented
+    metrics = evaluate_verification(
+        distances=distances,
+        actual_matches=actual_matches,
+    )
+
+    return metrics
 
 
 def train(
     model: FaceEmbeddingNet,
-    train_loader: DataLoader,
-    val_loader: DataLoader,
+    train_loader: Iterable[tuple[torch.Tensor, torch.Tensor]],
+    val_loader: Iterable[tuple[torch.Tensor, torch.Tensor]],
     optimizer: torch.optim.Optimizer,
     loss_fn: TripletMarginLoss,
     device: torch.device,
@@ -104,8 +227,11 @@ def train(
     fallback: Literal["hardest", "none"] = "hardest",
     num_val_pairs: int = 1000,
     seed: int = 42,
+    checkpoint_path: str | Path | None = None,
 ) -> list[dict[str, object]]:
     """Train and validate the face embedding model over multiple epochs.
+
+    The best checkpoint is selected using the lowest validation EER.
 
     Args:
         model: Face embedding model to train.
@@ -115,13 +241,87 @@ def train(
         loss_fn: Triplet loss used during training.
         device: Device used for training and validation.
         epochs: Number of training epochs.
-        margin: Margin used for semi-hard mining. Must match the loss margin.
+        margin: Mining margin. Must match the loss margin.
         fallback: Strategy used when no semi-hard negative is available.
         num_val_pairs: Number of pairs sampled for validation.
         seed: Random seed used to sample validation pairs.
+        checkpoint_path: Optional path where the best checkpoint is saved.
 
     Returns:
-        Training history with one dictionary per epoch. Each dictionary
-        contains the epoch number, training statistics and validation metrics.
+        Training history with one dictionary per completed epoch.
+
+    Raises:
+        ValueError: If epochs is not positive or if training or validation
+            cannot be completed.
     """
-    raise NotImplementedError
+    if epochs <= 0:
+        raise ValueError("The number of epochs must be positive.")
+
+    # create a list of dictionaries to save metrics from each epoch
+    history: list[dict[str, object]] = []
+    # a variable used to select the best checkpoint based on validation loss
+    best_eer = float("inf")
+
+    # trin the model for the given number of epochs
+    for epoch in range(1, epochs + 1):
+        train_stats = train_one_epoch(
+            model=model,
+            train_loader=train_loader,
+            optimizer=optimizer,
+            loss_fn=loss_fn,
+            device=device,
+            margin=margin,
+            fallback=fallback,
+        )
+
+        # then validate the model after each training epoch
+        val_metrics = validate(
+            model=model,
+            val_loader=val_loader,
+            device=device,
+            num_pairs=num_val_pairs,
+            seed=seed,
+        )
+
+        # save metrics from each epoch training and validation cycle
+        history.append(
+            {
+                "epoch": epoch,
+                "train": train_stats,
+                "validation": val_metrics,
+            }
+        )
+
+        # check if the new validation loss was lower than the former best
+        if val_metrics.eer < best_eer:
+            best_eer = val_metrics.eer  # update, if it was
+
+            # if the loss was lower and we know, where to save the best checkpoint
+            if checkpoint_path is not None:
+                path = Path(checkpoint_path)  # path to the file to save the checkpoint
+                # make sure the parent dir exists; create it if does not exist yet
+                path.parent.mkdir(parents=True, exist_ok=True)
+
+                # save the best checkpoint and its metadata under the given Path
+                torch.save(
+                    {
+                        "epoch": epoch,
+                        "model_state_dict": model.state_dict(),
+                        "optimizer_state_dict": optimizer.state_dict(),
+                        "validation_eer": best_eer,
+                        "margin": margin,
+                        "fallback": fallback,
+                    },
+                    path,
+                )
+
+        # print the metrics for each epoch
+        print(
+            f"Epoch {epoch}/{epochs} | "
+            f"train loss: {train_stats['mean_loss']:.4f} | "
+            f"val EER: {val_metrics.eer:.4f} | "
+            f"val AUC: {val_metrics.auc:.4f}"
+        )
+
+    # return training and validation metrics for each epoch
+    return history
