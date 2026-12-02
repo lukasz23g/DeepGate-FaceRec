@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 import torch
+from tqdm.auto import tqdm # progress bar, tqdm.auto works better in notebooks
 
 from src.losses import TripletMarginLoss
 from src.metrics import (
@@ -263,7 +264,7 @@ def train(
     best_eer = float("inf")
 
     # trin the model for the given number of epochs
-    for epoch in range(1, epochs + 1):
+    for epoch in tqdm(range(1, epochs + 1), desc="Training", unit="epoch"):
         train_stats = train_one_epoch(
             model=model,
             train_loader=train_loader,
@@ -316,7 +317,8 @@ def train(
                 )
 
         # print the metrics for each epoch
-        print(
+        # use tqdm.write instead of print to avoid disturbing the progress bar
+        tqdm.write(
             f"Epoch {epoch}/{epochs} | "
             f"train loss: {train_stats['mean_loss']:.4f} | "
             f"val EER: {val_metrics.eer:.4f} | "
