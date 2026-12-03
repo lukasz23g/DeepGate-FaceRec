@@ -1,11 +1,13 @@
 """Implements functions useful for model training and validation."""
 
+import csv
 from collections.abc import Iterable
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypedDict
 
 import torch
-from tqdm.auto import tqdm # progress bar, tqdm.auto works better in notebooks
+from tqdm.auto import tqdm  # progress bar, tqdm.auto works better in notebooks
 
 from src.losses import TripletMarginLoss
 from src.metrics import (
@@ -15,6 +17,21 @@ from src.metrics import (
 )
 from src.mining import mine_semi_hard_triplets
 from src.models import FaceEmbeddingNet
+
+
+# Container for the results of one training and validation epoch
+@dataclass
+class EpochStats:
+    """Store training and validation metrics from one epoch."""
+
+    train_loss: float  # mean loss per training triplet
+    active_triplets_ratio: float  # fraction of triplets with positive loss
+    val_accuracy: float  # accuracy on validation set after the epoch
+    val_auc: float  # area under curve on validation
+    val_eer: float  # equal error rate on validation pairs
+    val_margin: float  # mean_neg_distance^2 - mean_pos_distance^2
+    epoch: int = 0  # epoch number
+    is_best: bool = False  # true if validation EER was the lowest so far
 
 
 def train_one_epoch(
@@ -86,12 +103,12 @@ def train_one_epoch(
         if loss_fn.reduction == "sum":  # calculate mean from the sum
             mean_loss = loss / num_triplets
         elif loss_fn.reduction == "none":
-            mean_loss = loss.mean()  # calculate mean of three individual values
+            mean_loss = loss.mean()  # calculate mean from three individual values
         else:
             mean_loss = loss  # continue if loss already is "mean"
 
         # Count active triplets before updating the model.
-        # This block could be replaced with TripletLossMargin with reduction="none"
+        # This block could be replaced with TripletMarginLoss with reduction="none"
         # but it is faster and ledd memory demanding to calculate it directly
         with torch.no_grad():
             positive_distances = ((anchors - positives) ** 2).sum(dim=1)
@@ -136,6 +153,7 @@ def extract_embeddings(
         A tuple ``(embeddings, labels)`` containing:
             - embeddings: Tensor of shape ``(N, d)``.
             - labels: Tensor of shape ``(N,)`` corresponding to the embeddings.
+        Both returned tensors are on `cpu`.
 
     Raises:
         ValueError: If the data loader contains no batches.
@@ -155,7 +173,7 @@ def extract_embeddings(
             embedding_batches.append(embeddings.cpu())  # save in list on cpu
             label_batches.append(labels.cpu())
 
-    if not embedding_batches:  # if the batch is empty
+    if not embedding_batches:  # if the loader yielded no batches
         raise ValueError("Cannot extract embeddings from an empty data loader.")
 
     # concatenate batches data into single big tensors, keep them on cpu
@@ -198,7 +216,7 @@ def validate(
     )
 
     # Sample pairs and compute their squared distances and match labels
-    # function from metrics.py, originally impemented
+    # function from metrics.py
     distances, actual_matches = generate_evaluation_pairs(
         embeddings=embeddings,
         labels=labels,
@@ -207,7 +225,7 @@ def validate(
     )
 
     # Calculate verification metrics from pair distances and match labels
-    # function from metrics.py, originally impemented
+    # another function from metrics.py
     metrics = evaluate_verification(
         distances=distances,
         actual_matches=actual_matches,
@@ -229,7 +247,7 @@ def train(
     num_val_pairs: int = 1000,
     seed: int = 42,
     checkpoint_path: str | Path | None = None,
-) -> list[dict[str, object]]:
+) -> list[_EpochRecord]:
     """Train and validate the face embedding model over multiple epochs.
 
     The best checkpoint is selected using the lowest validation EER.
@@ -259,11 +277,11 @@ def train(
         raise ValueError("The number of epochs must be positive.")
 
     # create a list of dictionaries to save metrics from each epoch
-    history: list[dict[str, object]] = []
-    # a variable used to select the best checkpoint based on validation loss
+    history: list[_EpochRecord] = []
+    # a variable used to select the best checkpoint
     best_eer = float("inf")
 
-    # trin the model for the given number of epochs
+    # train the model for the given number of epochs
     for epoch in tqdm(range(1, epochs + 1), desc="Training", unit="epoch"):
         train_stats = train_one_epoch(
             model=model,
@@ -284,20 +302,24 @@ def train(
             seed=seed,
         )
 
+        # check if the new EER after training epoch is the best so far
+        is_best = val_metrics.eer < best_eer
+
         # save metrics from each epoch training and validation cycle
         history.append(
             {
                 "epoch": epoch,
                 "train": train_stats,
                 "validation": val_metrics,
+                "is_best": is_best,
             }
         )
 
-        # check if the new validation loss was lower than the former best
-        if val_metrics.eer < best_eer:
+        # check if the new EER was lower than the former best
+        if is_best:
             best_eer = val_metrics.eer  # update, if it was
 
-            # if the loss was lower and we know, where to save the best checkpoint
+            # if the EER was lower and we know, where to save the best checkpoint
             if checkpoint_path is not None:
                 path = Path(checkpoint_path)  # path to the file to save the checkpoint
                 # make sure the parent dir exists; create it if does not exist yet
@@ -327,3 +349,105 @@ def train(
 
     # return training and validation metrics for each epoch
     return history
+
+
+class _EpochRecord(TypedDict):
+    """Describe the internal result returned for one epoch by train()."""
+
+    epoch: int  # epoch number
+    train: dict[str, float | int]  # some training stats
+    validation: VerificationMetrics  # validation metrics
+    is_best: bool  # True if the val eer was the lowest so far
+
+
+def history_to_csv(
+    history: list[EpochStats],
+    path: str | Path,
+) -> Path:
+    """Save epoch statistics to a CSV file.
+
+    Args:
+        history: Epoch statistics returned by MetricTrainer.fit().
+        path: Destination CSV file.
+
+    Returns:
+        Path to the saved CSV file.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    column_names = [field.name for field in fields(EpochStats)]
+
+    with path.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=column_names)
+        writer.writeheader()
+        writer.writerows(asdict(stats) for stats in history)
+
+    return path
+
+
+class MetricTrainer:
+    """Train a face embedding model and return structured epoch statistics."""
+
+    def __init__(
+        self,
+        model: FaceEmbeddingNet,
+        optimizer: torch.optim.Optimizer,
+        loss_fn: TripletMarginLoss,
+        device: torch.device,
+    ) -> None:
+        """Initialize the trainer with a model, optimizer, loss and device."""
+
+        self.model = model
+        self.optimizer = optimizer
+        self.loss_fn = loss_fn
+        self.device = device
+
+    def fit(
+        self,
+        train_loader: Iterable[tuple[torch.Tensor, torch.Tensor]],
+        val_loader: Iterable[tuple[torch.Tensor, torch.Tensor]],
+        epochs: int,
+        fallback: Literal["hardest", "none"] = "hardest",
+        num_val_pairs: int = 1000,
+        seed: int = 42,
+        checkpoint_path: str | Path | None = None,
+    ) -> list[EpochStats]:
+        """Run training and convert its history to EpochStats objects."""
+        history = train(
+            model=self.model,
+            train_loader=train_loader,
+            val_loader=val_loader,
+            optimizer=self.optimizer,
+            loss_fn=self.loss_fn,
+            device=self.device,
+            epochs=epochs,
+            margin=self.loss_fn.margin,
+            fallback=fallback,
+            num_val_pairs=num_val_pairs,
+            seed=seed,
+            checkpoint_path=checkpoint_path,
+        )
+
+        epoch_stats: list[EpochStats] = []
+
+        for record in history:
+            training = record["train"]
+            validation = record["validation"]
+
+            epoch_stats.append(
+                EpochStats(
+                    train_loss=training["mean_loss"],
+                    active_triplets_ratio=(
+                        training["active_triplets"] / training["total_triplets"]
+                    ),
+                    val_accuracy=validation.best_accuracy,
+                    val_auc=validation.auc,
+                    val_eer=validation.eer,
+                    val_margin=validation.mean_neg_dist - validation.mean_pos_dist,
+                    epoch=record["epoch"],
+                    is_best=record["is_best"],
+                )
+            )
+
+        return epoch_stats

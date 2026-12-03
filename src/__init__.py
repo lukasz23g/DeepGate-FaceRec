@@ -11,12 +11,22 @@ from src.dummy_functions import dummy_function
 from src.losses import TripletMarginLoss
 from src.mining import mine_semi_hard_triplets
 from src.models import FaceEmbeddingNet
-from src.trainer import extract_embeddings, train, train_one_epoch, validate
+from src.trainer import (
+    EpochStats,
+    MetricTrainer,
+    extract_embeddings,
+    history_to_csv,
+    train,
+    train_one_epoch,
+    validate,
+)
 
 __version__ = "0.1.0"
 
 __all__ = [
+    "EpochStats",
     "FaceEmbeddingNet",
+    "MetricTrainer",
     "PKBatchSampler",
     "TripletMarginLoss",
     "__version__",
@@ -26,6 +36,7 @@ __all__ = [
     "extract_embeddings",
     "get_eval_transforms",
     "get_train_transforms",
+    "history_to_csv",
     "losses",
     "metrics",
     "mine_semi_hard_triplets",
