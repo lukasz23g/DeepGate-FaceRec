@@ -234,6 +234,15 @@ def validate(
     return metrics
 
 
+class _EpochRecord(TypedDict):
+    """Describe the internal result returned for one epoch by train()."""
+
+    epoch: int  # epoch number
+    train: dict[str, float | int]  # some training stats
+    validation: VerificationMetrics  # validation metrics
+    is_best: bool  # True if the val eer was the lowest so far
+
+
 def train(
     model: FaceEmbeddingNet,
     train_loader: Iterable[tuple[torch.Tensor, torch.Tensor]],
@@ -349,15 +358,6 @@ def train(
 
     # return training and validation metrics for each epoch
     return history
-
-
-class _EpochRecord(TypedDict):
-    """Describe the internal result returned for one epoch by train()."""
-
-    epoch: int  # epoch number
-    train: dict[str, float | int]  # some training stats
-    validation: VerificationMetrics  # validation metrics
-    is_best: bool  # True if the val eer was the lowest so far
 
 
 def history_to_csv(
