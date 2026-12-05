@@ -168,10 +168,11 @@ def extract_embeddings(
         for images, labels in data_loader:
             images = images.to(device)
 
-            embeddings = model(images)
+            # apply model to the images
+            embeddings = model(images)  # (B, 128)
 
             embedding_batches.append(embeddings.cpu())  # save in list on cpu
-            label_batches.append(labels.cpu())
+            label_batches.append(labels.cpu())  # so we move the saved tensort to cpu yoo
 
     if not embedding_batches:  # if the loader yielded no batches
         raise ValueError("Cannot extract embeddings from an empty data loader.")
@@ -331,7 +332,7 @@ def train(
             # if the EER was lower and we know, where to save the best checkpoint
             if checkpoint_path is not None:
                 path = Path(checkpoint_path)  # path to the file to save the checkpoint
-                # make sure the parent dir exists; create it if does not exist yet
+                # make sure the parent dir exists, create it if does not exist yet
                 path.parent.mkdir(parents=True, exist_ok=True)
 
                 # save the best checkpoint and its metadata under the given Path
@@ -367,25 +368,33 @@ def history_to_csv(
     """Save epoch statistics to a CSV file.
 
     Args:
-        history: Epoch statistics returned by MetricTrainer.fit().
+        history: Training statistics from MetricTrainer.fit().
         path: Destination CSV file.
 
     Returns:
         Path to the saved CSV file.
     """
-    path = Path(path)
+    path = Path(path)   # make sure the path is a Path object
+    # make sure the parent dir exists, create it if does not exist yet
     path.parent.mkdir(parents=True, exist_ok=True)
 
+    # field names of a Dataclass object
     column_names = [field.name for field in fields(EpochStats)]
 
+    # open the file from path in "w" mode (create new fie)
     with path.open("w", newline="", encoding="utf-8") as file:
+        # create a writer working on the csv file, with column_names
         writer = csv.DictWriter(file, fieldnames=column_names)
+        # fieldsnames in the first row
         writer.writeheader()
+        # saves the results from each epoch in subsequent rows
         writer.writerows(asdict(stats) for stats in history)
 
+    # return path after saving the file at path
     return path
 
 
+# this is wrapper to my training functions to make it consistend with notebook 02 docs
 class MetricTrainer:
     """Train a face embedding model and return structured epoch statistics."""
 
@@ -413,7 +422,9 @@ class MetricTrainer:
         seed: int = 42,
         checkpoint_path: str | Path | None = None,
     ) -> list[EpochStats]:
-        """Run training and convert its history to EpochStats objects."""
+        """Run training and save its history in a list EpochStats objects."""
+        
+        # run the training and save its metrics
         history = train(
             model=self.model,
             train_loader=train_loader,
@@ -431,22 +442,31 @@ class MetricTrainer:
 
         epoch_stats: list[EpochStats] = []
 
+        # rewrite the metrics from history dict to the desired format
         for record in history:
+            # epoch training statistics from train function
             training = record["train"]
+            # epoch validation statistics from validate function
             validation = record["validation"]
 
+            # assign the values for each epoch
             epoch_stats.append(
+                # save them as EpochStats records
                 EpochStats(
-                    train_loss=training["mean_loss"],
+                    train_loss=training["mean_loss"],   # mean loss on training epoch
                     active_triplets_ratio=(
+                        # fraction of triplets with contribution to the loss
                         training["active_triplets"] / training["total_triplets"]
                     ),
-                    val_accuracy=validation.best_accuracy,
-                    val_auc=validation.auc,
-                    val_eer=validation.eer,
+                    # Highest binary classification accuracy across candidate thresholds.
+                    val_accuracy=validation.best_accuracy,  # best acc across val thresholds
+                    val_auc=validation.auc,     # auc at given epoch
+                    val_eer=validation.eer,     # eer at given epoch
+                    # mean dist btwn photos in neg pairs - mean dist btwn phootos in pos pairs
                     val_margin=validation.mean_neg_dist - validation.mean_pos_dist,
-                    epoch=record["epoch"],
-                    is_best=record["is_best"],
+                    epoch=record["epoch"],  # epoch number
+                    is_best=record["is_best"],  # whether the eer was the best so far
+                                                # ie. if the best checkpoint was updated
                 )
             )
 
