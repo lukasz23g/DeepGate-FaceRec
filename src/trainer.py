@@ -171,6 +171,7 @@ def extract_embeddings(
             # apply model to the images
             embeddings = model(images)  # (B, 128)
 
+            # move the embedding and labels to cpu, because we will use them for checks
             embedding_batches.append(embeddings.cpu())  # save in list on cpu
             label_batches.append(labels.cpu())  # so we move the saved tensort to cpu yoo
 
@@ -374,7 +375,7 @@ def history_to_csv(
     Returns:
         Path to the saved CSV file.
     """
-    path = Path(path)   # make sure the path is a Path object
+    path = Path(path)  # make sure the path is a Path object
     # make sure the parent dir exists, create it if does not exist yet
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -423,7 +424,7 @@ class MetricTrainer:
         checkpoint_path: str | Path | None = None,
     ) -> list[EpochStats]:
         """Run training and save its history in a list EpochStats objects."""
-        
+
         # run the training and save its metrics
         history = train(
             model=self.model,
@@ -453,20 +454,20 @@ class MetricTrainer:
             epoch_stats.append(
                 # save them as EpochStats records
                 EpochStats(
-                    train_loss=training["mean_loss"],   # mean loss on training epoch
+                    train_loss=training["mean_loss"],  # mean loss on training epoch
                     active_triplets_ratio=(
                         # fraction of triplets with contribution to the loss
                         training["active_triplets"] / training["total_triplets"]
                     ),
                     # Highest binary classification accuracy across candidate thresholds.
                     val_accuracy=validation.best_accuracy,  # best acc across val thresholds
-                    val_auc=validation.auc,     # auc at given epoch
-                    val_eer=validation.eer,     # eer at given epoch
+                    val_auc=validation.auc,  # auc at given epoch
+                    val_eer=validation.eer,  # eer at given epoch
                     # mean dist btwn photos in neg pairs - mean dist btwn phootos in pos pairs
                     val_margin=validation.mean_neg_dist - validation.mean_pos_dist,
                     epoch=record["epoch"],  # epoch number
                     is_best=record["is_best"],  # whether the eer was the best so far
-                                                # ie. if the best checkpoint was updated
+                    # ie. if the best checkpoint was updated
                 )
             )
 

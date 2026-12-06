@@ -101,7 +101,7 @@ def generate_evaluation_pairs(
 
     # 1. Generate Positive Pairs (Same Identity, distinct indices)
     for _ in range(half_pairs):
-        lbl = rng.choice(labels_with_pairs)     # select a random person
+        lbl = rng.choice(labels_with_pairs)  # select a random person
         # select lbl's two random photos
         idx1, idx2 = rng.choice(label_to_indices[lbl], size=2, replace=False)
         # calculate the euclidean squared distance between their embeddings
@@ -120,7 +120,7 @@ def generate_evaluation_pairs(
         # calculate the squared distance between them
         dist = float(np.sum((emb_np[idx1] - emb_np[idx2]) ** 2))
         distances.append(dist)
-        targets.append(0)   # 0 means the pair contains photos of different people
+        targets.append(0)  # 0 means the pair contains photos of different people
 
     return np.asarray(distances, dtype=np.float64), np.asarray(targets, dtype=np.int64)
 
@@ -154,7 +154,7 @@ def evaluate_verification(
           decision boundaries produced by ``roc_curve`` (plus a uniform grid fallback)
           finds the exact threshold maximizing binary accuracy ``(distances <= tau)``.
     """
-    # distances and targets from generate_evaluation_pairs 
+    # distances and targets from generate_evaluation_pairs
     distances = np.asarray(distances, dtype=np.float64)
     actual_matches = np.asarray(actual_matches, dtype=np.int64)
 
@@ -174,12 +174,12 @@ def evaluate_verification(
     # Smaller distance -> higher similarity score
     scores = -distances  # higher score means a more similar pair
     fpr, tpr, roc_thresholds = roc_curve(actual_matches, scores)
-    roc_auc = float(auc(fpr, tpr))      # area ander roc curve
-    fnr = 1.0 - tpr # false negative rate
+    roc_auc = float(auc(fpr, tpr))  # area ander roc curve
+    fnr = 1.0 - tpr  # false negative rate
 
     # Equal Error Rate (where FPR ~= FNR)
     eer_idx = int(np.nanargmin(np.abs(fpr - fnr)))  # index where EER
-    eer = float((fpr[eer_idx] + fnr[eer_idx]) / 2.0)    # calculate EER
+    eer = float((fpr[eer_idx] + fnr[eer_idx]) / 2.0)  # calculate EER
 
     # Candidate distance thresholds: combine uniform grid with finite ROC change points
     d_min = min(0.0, float(distances.min()))
@@ -194,7 +194,7 @@ def evaluate_verification(
     best_thresh = float(cand_thresholds[0])
 
     for tau in cand_thresholds:
-        preds = distances <= tau   # pairs where the model predicts true pairs
+        preds = distances <= tau  # pairs where the model predicts true pairs
         # count the fraction of correctly recognitized pairs
         acc = float(np.mean(preds == pos_mask))
         if acc > best_acc:  # if the new candidate_thresh is the best so far
