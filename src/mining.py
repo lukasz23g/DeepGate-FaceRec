@@ -61,6 +61,66 @@ def get_anchor_positive_and_negative_masks(
     return pos_mask, neg_mask
 
 
+def mine_random_triplets(
+    embeddings: torch.Tensor,
+    labels: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Sample a random negative for every valid anchor-positive pair.
+
+    Args:
+        embeddings: Embeddings (B, d).
+        labels: Identity labels (B,).
+
+    Returns:
+        A tuple (anchors, positives, negatives), each of shape (M, d).
+        Returns empty tensors of shape (0, d) if no triplets can be formed.
+
+    Raises:
+        ValueError: If the input shapes or devices do not match.
+    """
+    if embeddings.ndim != 2 or labels.ndim != 1:
+        raise ValueError("Expected embeddings (B, d) and labels (B,).")
+    if embeddings.size(0) != labels.size(0):
+        raise ValueError("Numbers of embeddings and labels are different.")
+    if embeddings.device != labels.device:
+        raise ValueError("Embeddings and labels must be on the same device.")
+    if embeddings.size(0) == 0: # in case there was no embeddings passed
+        return embeddings, embeddings, embeddings
+
+    # we do not need gradients here - only deterministic operations
+    with torch.no_grad():
+        pos_mask, neg_mask = get_anchor_positive_and_negative_masks(labels)
+
+        # anchor-positive pairs
+        anchor_indices, positive_indices = pos_mask.nonzero(as_tuple=True)
+
+        # select pairs with anchors with at least one negative example
+        has_negative = neg_mask.any(dim=1)[anchor_indices]
+        anchor_indices = anchor_indices[has_negative]
+        # remove also the invalid positive samples for those anchors
+        positive_indices = positive_indices[has_negative]
+
+        # if no valid triplets are left, return empty tensors (0, d)
+        if anchor_indices.numel() == 0:
+            return embeddings[:0], embeddings[:0], embeddings[:0]
+
+        # draw random negative index for each anchor-positive pair
+        negative_weights = neg_mask[anchor_indices].float() # float for random draw
+        # for each valid pair draw randomly a negative sample
+        negative_indices = torch.multinomial(
+            negative_weights,
+            num_samples=1,
+        ).reshape(-1) # reshape (1, n) -> (n,)
+
+    # return selected triplets
+    # selected samples come from original embeddings tensor
+    return (
+        embeddings[anchor_indices],
+        embeddings[positive_indices],
+        embeddings[negative_indices],
+    )
+
+
 def mine_semi_hard_triplets(
     embeddings: torch.Tensor,
     labels: torch.Tensor,
@@ -167,3 +227,57 @@ def mine_semi_hard_triplets(
 
     # select anchors, positives and negatives, using masks
     return embeddings[a[keep]], embeddings[p[keep]], embeddings[n[keep]]
+
+
+def mine_hard_triplets(
+    embeddings: torch.Tensor,
+    labels: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Select the hardest positive and negative for each valid anchor.
+
+    Args:
+        embeddings: Embeddings (B, d).
+        labels: Identity labels (B,).
+
+    Returns:
+        A tuple (anchors, positives, negatives), each of shape (M, d).
+        Anchors without a valid positive or negative are skipped.
+
+    Raises:
+        ValueError: If the input shapes or devices do not match.
+    """
+    if embeddings.ndim != 2 or labels.ndim != 1:
+        raise ValueError("Expected embeddings (B, d) and labels (B,).")
+    if embeddings.size(0) != labels.size(0):
+        raise ValueError("Number of embeddings and labels are different!")
+    if embeddings.device != labels.device:
+        raise ValueError("Embeddings and labels must be on the same device.")
+    if embeddings.size(0) == 0:   # trivial escape if batch is empty
+        return embeddings, embeddings, embeddings
+
+    # mining is deterministic, we do not need gradients here
+    with torch.no_grad():
+        # squared distances between each pair
+        distances = compute_pairwise_distances(embeddings, squared=True)
+        pos_mask, neg_mask = get_anchor_positive_and_negative_masks(labels)
+
+        # keep anchors with valid both positive and negative sample
+        valid = pos_mask.any(dim=1) & neg_mask.any(dim=1)
+
+        # find the furthest positive for every anchor
+        positive_indices = distances.masked_fill(
+            ~pos_mask, -torch.inf # replace not-positives with -inf
+        ).argmax(dim=1) # look for the furthest positive
+
+        # find the closest negative for every anchor
+        negative_indices = distances.masked_fill(
+            ~neg_mask, torch.inf  # replace the non-negatives with +inf
+        ).argmin(dim=1) # select the closest negative
+
+    # return selected triplets
+    # selected samples come from original embeddings tensor
+    return (
+        embeddings[valid],
+        embeddings[positive_indices[valid]],
+        embeddings[negative_indices[valid]],
+    )

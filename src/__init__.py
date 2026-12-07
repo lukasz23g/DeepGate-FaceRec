@@ -9,7 +9,11 @@ from src.data import (
 )
 from src.dummy_functions import dummy_function
 from src.losses import TripletMarginLoss
-from src.mining import mine_semi_hard_triplets
+from src.mining import (
+    mine_semi_hard_triplets,
+    mine_random_triplets,
+    mine_hard_triplets,
+)
 from src.models import FaceEmbeddingNet
 from src.trainer import (
     EpochStats,
@@ -39,7 +43,9 @@ __all__ = [
     "history_to_csv",
     "losses",
     "metrics",
+    "mine_random_triplets",
     "mine_semi_hard_triplets",
+    "mine_hard_triplets",
     "mining",
     "models",
     "train",

@@ -15,9 +15,15 @@ from src.metrics import (
     evaluate_verification,
     generate_evaluation_pairs,
 )
-from src.mining import mine_semi_hard_triplets
+from src.mining import (
+    mine_hard_triplets,
+    mine_random_triplets,
+    mine_semi_hard_triplets,
+)
 from src.models import FaceEmbeddingNet
 
+# available mining mode - determins how the training triplets are selected 
+MiningStrategy = Literal["random", "semi_hard", "hard"]
 
 # Container for the results of one training and validation epoch
 @dataclass
@@ -42,6 +48,7 @@ def train_one_epoch(
     device: torch.device,
     margin: float = 0.2,
     fallback: Literal["hardest", "none"] = "hardest",
+    mining_strategy: MiningStrategy = "semi_hard",
 ) -> dict[str, float | int]:
     """Train the model for one epoch using semi-hard triplet mining.
 
@@ -53,6 +60,7 @@ def train_one_epoch(
         device: Device used for training, such as CPU or CUDA.
         margin: Margin used for semi-hard mining. Must match the loss margin.
         fallback: Strategy used when no semi-hard negative is available.
+        mining_strategy: Strategy to find the training triplets.
 
     Returns:
         Dictionary containing training statistics for the epoch, including
@@ -60,11 +68,13 @@ def train_one_epoch(
         and number of batches skipped because no triplets were found.
 
     Raises:
-        ValueError: If the mining and loss margins differ, or if no triplets
-        are found during the entire epoch.
+        ValueError: If the mining and loss margins differ, if the mining strategy
+        is invalid or if no triplets are found during the entire epoch.
     """
     if margin != loss_fn.margin:
         raise ValueError("The mining margin must match loss_fn.margin.")
+    if mining_strategy not in ("random", "semi_hard", "hard"):
+        raise ValueError(f"Unknown mining strategy: {mining_strategy}!")
 
     model.train()  # set model in train mode
 
@@ -82,13 +92,24 @@ def train_one_epoch(
 
         embeddings = model(images)  # calculate embeddings
 
-        # select triplets for model training
-        anchors, positives, negatives = mine_semi_hard_triplets(
-            embeddings=embeddings,
-            labels=labels,
-            margin=margin,
-            fallback=fallback,
-        )
+        # select triplets for model training using the chosen mining strategy
+        if mining_strategy == "random":
+            anchors, positives, negatives = mine_random_triplets(
+                embeddings=embeddings,
+                labels=labels,
+            )
+        elif mining_strategy == "hard":
+            anchors, positives, negatives = mine_hard_triplets(
+                embeddings=embeddings,
+                labels=labels,
+            )
+        else:
+            anchors, positives, negatives = mine_semi_hard_triplets(
+                embeddings=embeddings,
+                labels=labels,
+                margin=margin,
+                fallback=fallback,
+            )
 
         num_triplets = anchors.size(0)  # number of selected triplets from batch
 
@@ -258,6 +279,7 @@ def train(
     num_val_pairs: int = 1000,
     seed: int = 42,
     checkpoint_path: str | Path | None = None,
+    mining_strategy: MiningStrategy = "semi_hard",
 ) -> list[_EpochRecord]:
     """Train and validate the face embedding model over multiple epochs.
 
@@ -276,6 +298,7 @@ def train(
         num_val_pairs: Number of pairs sampled for validation.
         seed: Random seed used to sample validation pairs.
         checkpoint_path: Optional path where the best checkpoint is saved.
+        mining_strategy: Strategy to find the training triplets.
 
     Returns:
         Training history with one dictionary per completed epoch.
@@ -302,6 +325,7 @@ def train(
             device=device,
             margin=margin,
             fallback=fallback,
+            mining_strategy=mining_strategy,
         )
 
         # then validate the model after each training epoch
@@ -345,6 +369,7 @@ def train(
                         "validation_eer": best_eer,
                         "margin": margin,
                         "fallback": fallback,
+                        "mining_strategy": mining_strategy,
                     },
                     path,
                 )
@@ -422,6 +447,7 @@ class MetricTrainer:
         num_val_pairs: int = 1000,
         seed: int = 42,
         checkpoint_path: str | Path | None = None,
+        mining_strategy: MiningStrategy = "semi_hard",
     ) -> list[EpochStats]:
         """Run training and save its history in a list EpochStats objects."""
 
@@ -439,6 +465,7 @@ class MetricTrainer:
             num_val_pairs=num_val_pairs,
             seed=seed,
             checkpoint_path=checkpoint_path,
+            mining_strategy=mining_strategy,
         )
 
         epoch_stats: list[EpochStats] = []
