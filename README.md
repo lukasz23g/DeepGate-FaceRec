@@ -60,6 +60,8 @@ deepgate-facerec/
 │       ├── deepgate_report.sty            # NeurIPS-adapted LaTeX style package
 │       ├── main.tex                       # Report master document
 │       └── references.bib                 # Bibliography references
+├── models/                            # saved checkpoints and run histories in .csv
+├── results/                           # saved plots from training metrics and embedding analysis
 ├── src/
 │   ├── __init__.py                    # Top-level package exports
 │   ├── data.py                        # Image transforms, identity mapping, and PKBatchSampler
