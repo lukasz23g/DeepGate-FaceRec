@@ -22,8 +22,9 @@ from src.mining import (
 )
 from src.models import FaceEmbeddingNet
 
-# available mining mode - determins how the training triplets are selected 
+# available mining mode - determins how the training triplets are selected
 MiningStrategy = Literal["random", "semi_hard", "hard"]
+
 
 # Container for the results of one training and validation epoch
 @dataclass

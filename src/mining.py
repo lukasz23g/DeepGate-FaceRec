@@ -84,10 +84,10 @@ def mine_random_triplets(
         raise ValueError("Numbers of embeddings and labels are different.")
     if embeddings.device != labels.device:
         raise ValueError("Embeddings and labels must be on the same device.")
-    if embeddings.size(0) == 0: # in case there was no embeddings passed
+    if embeddings.size(0) == 0:  # in case there was no embeddings passed
         return embeddings, embeddings, embeddings
 
-    # we do not need gradients here - only deterministic operations
+    # we do not need gradients here
     with torch.no_grad():
         pos_mask, neg_mask = get_anchor_positive_and_negative_masks(labels)
 
@@ -105,12 +105,12 @@ def mine_random_triplets(
             return embeddings[:0], embeddings[:0], embeddings[:0]
 
         # draw random negative index for each anchor-positive pair
-        negative_weights = neg_mask[anchor_indices].float() # float for random draw
+        negative_weights = neg_mask[anchor_indices].float()  # float for random draw
         # for each valid pair draw randomly a negative sample
         negative_indices = torch.multinomial(
             negative_weights,
             num_samples=1,
-        ).reshape(-1) # reshape (1, n) -> (n,)
+        ).reshape(-1)  # reshape (n, 1) -> (n,)
 
     # return selected triplets
     # selected samples come from original embeddings tensor
@@ -252,7 +252,7 @@ def mine_hard_triplets(
         raise ValueError("Number of embeddings and labels are different!")
     if embeddings.device != labels.device:
         raise ValueError("Embeddings and labels must be on the same device.")
-    if embeddings.size(0) == 0:   # trivial escape if batch is empty
+    if embeddings.size(0) == 0:  # trivial escape if batch is empty
         return embeddings, embeddings, embeddings
 
     # mining is deterministic, we do not need gradients here
@@ -266,13 +266,15 @@ def mine_hard_triplets(
 
         # find the furthest positive for every anchor
         positive_indices = distances.masked_fill(
-            ~pos_mask, -torch.inf # replace not-positives with -inf
-        ).argmax(dim=1) # look for the furthest positive
+            ~pos_mask,
+            -torch.inf,  # replace not-positives with -inf
+        ).argmax(dim=1)  # look for the furthest positive
 
         # find the closest negative for every anchor
         negative_indices = distances.masked_fill(
-            ~neg_mask, torch.inf  # replace the non-negatives with +inf
-        ).argmin(dim=1) # select the closest negative
+            ~neg_mask,
+            torch.inf,  # replace the non-negatives with +inf
+        ).argmin(dim=1)  # select the closest negative
 
     # return selected triplets
     # selected samples come from original embeddings tensor
