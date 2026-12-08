@@ -21,15 +21,11 @@
 \title{DeepGate-FaceRec: Open-Set Face Verification via Deep Metric Learning and Online Triplet Mining}
 
 \author{%
-  Firstname Lastname \\
-  Student ID: 12345678 \\
-  Department of Computer Science \\
-  \texttt{student@university.edu} \\
-  \And
-  Partner Firstname Lastname \\
-  Student ID: 87654321 \\
-  Department of Computer Science \\
-  \texttt{partner@university.edu} \\
+  Łukasz Grzegrzółka \\
+  Student ID: 439786 \\
+  Faculty of Mathematics, Informatics and Mechanics \\
+  University of Warsaw \\
+  \texttt{l.grzegrzolk@student.uw.edu.pl} \\
 }
 
 \begin{document}
@@ -42,107 +38,253 @@ Traditional softmax classification heads are constrained to closed-set problem f
 
 \section{Introduction}
 \label{sec:intro}
-Biometric face verification operates as an open-set task: at inference time, query faces often belong to subjects unseen during training. Consequently, the network must not learn class-conditional probabilities $P(y|\mathbf{x})$, but rather an embedding mapping $f_\theta: \mathcal{X} \to \mathbb{R}^d$ such that semantic identity distance corresponds directly to geometric distance:
-\begin{equation}
-    \mathcal{D}(f_\theta(\mathbf{x}_i), f_\theta(\mathbf{x}_j)) < \tau \iff \text{identity}(\mathbf{x}_i) = \text{identity}(\mathbf{x}_j).
-\end{equation}
 
-In this assignment, we design, train, and test this pipeline from scratch using PyTorch and evaluate its deployment in a simulated access gate scenario.
+Face verification is often an open-set problem: at inference time, the system may encounter people whose identities were not present in the training set. Instead of restricting predictions to a fixed set of training identities, we learn an embedding function $f_\theta: \mathcal{X} \to \mathbb{R}^d$ that maps face images to a feature space. The goal is to place images of the same person close together and images of different people farther apart.
+
+For two face images $\mathbf{x}_i$ and $\mathbf{x}_j$, the system predicts that they show the same person when the distance between their embeddings, $\mathbf{z}_i$ and $\mathbf{z}_j$, is below a threshold $\tau$:
+\begin{equation}
+    \mathcal{D}(\mathbf{z}_i, \mathbf{z}_j) \leq \tau.
+\end{equation}
+This decision can be incorrect, depending on the quality of the embeddings and the selected threshold.
+
+In this project, we implement and evaluate a face embedding pipeline in PyTorch using convolutional neural networks and triplet loss. We compare different backbones, training configurations and triplet mining strategies. Finally, we use the learned embeddings in a simulated access gate and evaluate the trade-off between admitting authorized users and rejecting impostors.
 
 \section{Methodology}
 \label{sec:methodology}
 
 \subsection{Embedding Architecture}
-We adopt a lightweight pretrained backbone (e.g., ResNet-18) and replace the final classification layer with a linear projection layer mapping to embedding dimension $d=128$. Embeddings are constrained to a unit hypersphere via $L_2$ normalization:
+
+We use two convolutional backbones: ResNet-18 and MobileNet V3 Small. Both are initialized with ImageNet-1K pretrained weights provided by torchvision \cite{torchvision_resnet18, torchvision_mobilenet_v3_small}. For each backbone, we remove the original classification head and replace it with a projection head consisting of two linear layers with a ReLU activation between them.
+The projection head maps the backbone features to a $d=128$ dimensional embedding space.
+
+Let $\mathbf{h} = f_\theta(\mathbf{x})$ denote the output of the projection head for an input image $\mathbf{x}$. We apply $L_2$ normalization to obtain the final embedding:
 \begin{equation}
-    \mathbf{z} = \frac{f_\theta(\mathbf{x})}{\|f_\theta(\mathbf{x})\|_2 + \epsilon}.
+    \mathbf{z} =
+    \frac{\mathbf{h}}{\max\left(\|\mathbf{h}\|_2, \epsilon\right)},
+    \qquad \epsilon = 10^{-12}.
 \end{equation}
+For embeddings with $\|\mathbf{h}\|_2 \geq \epsilon$, this produces vectors with unit $L_2$ norm. The small constant $\epsilon$ prevents division by zero.
+
+We evaluate both frozen and unfrozen backbone configurations. When the backbone is frozen, only the projection head is trained. Otherwise, the backbone and the projection head are trained together.
 
 \subsection{Identity-Aware Batch Sampling ($P \times K$ Sampler)}
-Standard uniform batch sampling yields batches where most negative pairs are trivially distant. To ensure every batch contains both positive and negative pairs for every sampled subject, we implement a $P \times K$ identity sampler that draws $P$ distinct identities, each represented by $K$ unique face images, producing batch size $B = P \cdot K$.
+
+Uniform random sampling may produce batches with no positive pair for some images, especially when the training dataset contains many individuals. To make triplet mining possible, we use an identity-aware sampler that selects $P$ distinct identities and then samples $K$ images for each of them. This produces batches of size $B = P \cdot K$.
+
+When an identity has at least $K$ images, the sampler selects $K$ distinct images without replacement. Otherwise, it samples with replacement, so the same image may appear more than once in a batch. For $P \geq 2$ and $K \geq 2$, each image has a positive and a negative candidate in the batch. If an image is sampled more than once, however, a positive pair may consist of two copies of the same source image.
 
 \subsection{Triplet Margin Loss}
-Given an anchor $\mathbf{z}_a$, positive $\mathbf{z}_p$, and negative $\mathbf{z}_n$, the margin loss is formulated as:
+
+Following the triplet-based metric learning approach used in FaceNet~\cite{schroff2015facenet}, we train the model using an anchor $\mathbf{z}_a$, a positive example $\mathbf{z}_p$ and a negative example $\mathbf{z}_n$. For each triplet, the margin loss is defined as:
 \begin{equation}
     \mathcal{L}(a, p, n) = \max\left(0, \|\mathbf{z}_a - \mathbf{z}_p\|_2^2 - \|\mathbf{z}_a - \mathbf{z}_n\|_2^2 + \alpha\right),
 \end{equation}
-where $\alpha > 0$ defines the enforced separation margin.
+where $\alpha > 0$ defines the enforced separation margin. The positive example has the same identity as the anchor, while the negative example has a different identity. The loss is computed for the selected triplets and their mean is used for the optimizer update.
 
 \subsection{Online Triplet Mining}
-Within each $P \times K$ batch, we construct the pairwise squared Euclidean distance matrix $\mathbf{D} \in \mathbb{R}^{B \times B}$. We implement and compare:
+
+Triplet mining selects examples from the current $P \times K$ batch during training. We first compute the matrix of pairwise squared Euclidean distances $\mathbf{D} \in \mathbb{R}^{B \times B}$, where $D_{ij} = \|\mathbf{z}_i - \mathbf{z}_j\|_2^2$. For an anchor $a$, let $\mathcal{P}_a$ denote the other batch samples with the same identity and $\mathcal{N}_a$ the samples with a different identity.
+
+We compare three mining strategies:
+
 \begin{enumerate}
-    \item \textbf{Random Triplet Mining}: Uniformly sampling valid $(a, p, n)$ combinations.
-    \item \textbf{Batch-Semi-Hard Mining}: Negatives satisfying $\|\mathbf{z}_a - \mathbf{z}_p\|_2^2 < \|\mathbf{z}_a - \mathbf{z}_n\|_2^2 < \|\mathbf{z}_a - \mathbf{z}_p\|_2^2 + \alpha$.
-    \item \textbf{Batch-Hard Mining}: The hardest valid positive and negative per anchor:
+    \item \textbf{Random mining:} for each ordered anchor--positive pair $(a,p)$, a negative example is sampled uniformly from $\mathcal{N}_a$.
+
+    \item \textbf{Semi-hard mining:} for each ordered anchor--positive pair $(a,p)$, we select the closest negative satisfying:
     \begin{equation}
-        p^* = \arg\max_{p \in \mathcal{P}_a} \mathcal{D}(\mathbf{z}_a, \mathbf{z}_p), \quad n^* = \arg\min_{n \in \mathcal{N}_a} \mathcal{D}(\mathbf{z}_a, \mathbf{z}_n).
+        D_{ap} < D_{an} < D_{ap} + \alpha.
+    \end{equation}
+    If no negative satisfies this condition, the closest available negative is selected as a fallback.
+
+    \item \textbf{Batch-hard mining:} for each anchor, we select the farthest positive and the closest negative:
+    \begin{equation}
+        p^* = \arg\max_{p \in \mathcal{P}_a} D_{ap},
+        \qquad
+        n^* = \arg\min_{n \in \mathcal{N}_a} D_{an}.
     \end{equation}
 \end{enumerate}
+
+Thus, random and semi-hard mining select one negative for each valid anchor-positive pair, whereas batch-hard mining selects one triplet per valid anchor.
+
+
+\subsection{Experimental Setup}
+
+We used a subset of the Labeled Faces in the Wild dataset~\cite{huang2007lfw} with predefined training, validation and test splits. The training set contained 3 402 images of 293 identities and the validation set contained 761 images of 63 identities. The test set contained 688 images of 64 identities: 32 gallery images of 32 authorized identities, 275 authorized probe images and 381 impostor probe images. The identity names did not overlap between the three splits.
+
+All 4 851 collected image files were successfully opened during the exploratory analysis. Most were RGB images, while two were grayscale. The number of training images per identity varied from 3 to 77.
+
+We divided the training experiments into two stages. First, using semi-hard mining, we compared two ImageNet-pretrained backbones, ResNet-18 and MobileNet V3 Small. For each architecture we evaluated
+both a frozen backbone, where only the projection head was trained, and an unfrozen backbone, where the backbone and projection head were trained together.
+
+Second, we compared random, semi-hard and batch-hard mining using ResNet-18 with an unfrozen backbone. We chose this configuration based on its validation performance in the first stage. For semi-hard mining, we used the \texttt{hardest} fallback when no semi-hard negative was available.
+
+All experiments used the Adam optimizer with a learning rate of $10^{-4}$ and a triplet loss margin of $\alpha=0.2$. Each training batch contained $P=4$ identities and $K=4$ images per identity, giving a batch size of $16$. Each model was trained for 100 epochs.
+
+After every epoch, we evaluated the model on 1 000 sampled validation pairs: 500 positive pairs from the same identity and 500 negative pairs from different identities. We saved the checkpoint from each experiment, selecting the one with the lowest validation equal error rate (EER). The model for the SmartGate simulation was selected by comparing these best validation checkpoints.
+
+A random seed of 42 was used for the experiments and validation pair sampling. We did not repeat the experiments with different random seeds, so the reported results do not describe variation across independent runs.
 
 \section{Experimental Results}
 \label{sec:experiments}
 
-\subsection{Training Dynamics}
+\subsection{Backbone and Training Configuration Comparison}
 
-The models were trained for 100 epochs. During training, the triplet loss and the fraction of active triplets decreased across the evaluated configurations. Validation performance fluctuated between epochs, so the final epoch was not necessarily the one with the lowest validation EER.
+We first compared ResNet-18 and MobileNet V3 Small with frozen and unfrozen backbones. All four models were trained using semi-hard mining with the \texttt{hardest} fallback. Table~\ref{backbone_comparison} reports metrics from the checkpoint with the lowest validation EER for
+each configuration.
 
-For both ResNet-18 and MobileNet V3 Small, training the backbone produced a lower minimum validation EER than training only the projection head. ResNet-18 achieved a minimum EER of 0.081 with an unfrozen backbone and 0.208 with a frozen backbone. The corresponding values for MobileNet V3 Small were 0.102 and 0.208. These four configurations used semi-hard mining with the \texttt{hardest} fallback.
-
-
-\subsection{Verification Performance}
-
-We compared random, semi-hard and batch-hard mining using ResNet-18 with an unfrozen backbone. Table~\ref{verification_metrics} reports validation metrics from the epoch with the lowest validation EER for each strategy. The training curves showing the evolution of metrics monitored during model training runs are pesented in Figure~\ref{training_curves}.
-
-\begin{table}[h]
-  \caption{Validation verification performance for ResNet-18 with an unfrozen backbone. AUC is reported at the epoch selected by the lowest validation EER.}
-  \label{verification_metrics}
-  \centering
-  \begin{tabular}{lccc}
-    \toprule
-    Mining strategy & Best epoch & EER & AUC \\
-    \midrule
-    Random     & 68 & 0.090 & 0.966 \\
-    Semi-hard  & 61 & 0.081 & 0.972 \\
-    Batch-hard & 79 & 0.076 & 0.969 \\
-    \bottomrule
-  \end{tabular}
+\begin{table}[htbp]
+    \centering
+    \caption{Comparison of backbone architectures and training configurations. All metrics are reported at the epoch with the lowest validation EER for the corresponding run.}
+    \label{backbone_comparison}
+    \begin{tabular}{llcccc}
+        \toprule
+        Backbone & Training & Epoch & Loss & Val.\ EER & Val.\ AUC \\
+        \midrule
+        ResNet-18 & Frozen   & 28 & 0.0811 & 0.208 & 0.858 \\
+        ResNet-18 & Unfrozen & 61 & 0.0215 & 0.081 & 0.972 \\
+        MobileNet V3 Small & Frozen   & 24 & 0.0681 & 0.208 & 0.862 \\
+        MobileNet V3 Small & Unfrozen & 90 & 0.0135 & 0.102 & 0.955 \\
+        \bottomrule
+    \end{tabular}
 \end{table}
 
-\begin{figure}[h]
+For both architectures, training the backbone together with the projection head produced a lower minimum validation EER than training the projection head alone. Among these four runs, unfrozen ResNet-18 achieved the lowest validation EER of 0.081 and the highest AUC of 0.972 at its selected checkpoint.
+
+Figure~\ref{training_curves_semi_hard} shows the training loss, fraction of active triplets, validation accuracy, ROC-AUC, EER and distance gap over the 100 training epochs. The markers indicate the checkpoint selected by the lowest validation EER for each run.
+
+\begin{figure}[htbp]
     \centering
-    \includegraphics[width=\linewidth]{figures/training_curves.png}
-    \caption{Training and validation metrics for ResNet-18 and MobileNet V3 Small with frozen and unfrozen backbones. All runs used semi-hard triplets mining. Markers indicate the epochs with the lowest validation EER.}
-    \label{training_curves}
+    \includegraphics[width=\linewidth]{figures/training_curves_semi_hard.png}
+    \caption{Training and validation metrics for ResNet-18 and MobileNet V3 Small with frozen and unfrozen backbones. All runs used semi-hard mining. Markers indicate the epochs with the lowest
+    validation EER.}
+    \label{training_curves_semi_hard}
 \end{figure}
 
-Among the three runs, batch-hard mining achieved the lowest selected validation EER. Semi-hard mining achieved the highest AUC at its selected checkpoint. The results describe the evaluated runs and the differences were not assessed across multiple random seeds.
+Training loss and the fraction of active triplets decreased for all four configurations. The unfrozen models also achieved higher validation AUC and lower EER than their frozen counterparts. Validation metrics fluctuated between epochs and the checkpoint with the lowest EER was not necessarily obtained at the final epoch.
 
-The fraction of active triplets decreased during training for all three strategies. It decreased from approximately 48.7\% to 2.5\% for random mining, from 79.1\% to 3.9\% for semi-hard mining and from 100.0\% to 8.6\% for batch-hard mining between the first and the final epoch.
+\subsection{Comparison of Triplet Mining Strategies}
 
-The strategies select different triplets and may produce different numbers of triplets per batch. Therefore, their training losses and active-triplet fractions are calculated over different selected sets.
+After comparing the backbone configurations, we evaluated three triplet mining strategies using ResNet-18 with an unfrozen backbone: random, semi-hard and batch-hard mining. Table~\ref{mining_comparison} reports the metrics from the checkpoint with the lowest validation EER for each strategy.
 
-\subsection{Embedding Space Geometry}
-
-Figure~\ref{embeddings_tsne} shows a two-dimensional t-SNE projection of validation embeddings for ten selected identities before and after training ResNet-18 with semi-hard mining.
-
-\begin{figure}[h]
+\begin{table}[htbp]
     \centering
-    \includegraphics[width=\linewidth]{figures/TSNE_resnet18_unfrozen_v1_10.png}
-    \caption{Two-dimensional t-SNE visualization of validation embeddings from ResNet-18 with an unfrozen backbone. Left: before metric-learning training. Right: after training with semi-hard mining. Colors represent different identities.}
-    \label{embeddings_tsne}
+    \caption{Comparison of triplet mining strategies for ResNet-18 with an unfrozen backbone. Metrics are reported at the epoch with the lowest validation EER for each run.}
+    \label{mining_comparison}
+    \begin{tabular}{lccccc}
+        \toprule
+        Mining & Epoch & Loss & Active & Val.\ EER & Val.\ AUC \\
+        \midrule
+        Random     & 68 & 0.0063 & 3.3\%  & 0.090 & 0.966 \\
+        Semi-hard  & 61 & 0.0215 & 10.2\% & 0.081 & 0.972 \\
+        Batch-hard & 79 & 0.0199 & 11.5\% & 0.076 & 0.969 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Among the three runs, batch-hard mining achieved the lowest validation EER of 0.076. Semi-hard mining achieved the highest validation AUC of 0.972 at its selected checkpoint. The batch-hard checkpoint was selected for the subsequent SmartGate simulation because it had the lowest validation EER.
+
+Figure~\ref{mining_strategies} shows the training loss, fraction of active triplets, validation EER, and validation ROC-AUC throughout training. The training loss and fraction of active triplets decreased for all three strategies. Validation performance improved during training, although EER and AUC continued to fluctuate between epochs.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{figures/Mining_strategies_resnet18.png}
+    \caption{Training and validation metrics for random, semi-hard and batch-hard mining with an unfrozen ResNet-18 backbone.}
+    \label{mining_strategies}
+\end{figure}
+
+
+\subsection{Embedding Space Geometry and Pairwise Verification}
+
+Figure~\ref{embedding_geometry} shows a two-dimensional t-SNE visualization of validation embeddings before and after training the unfrozen ResNet-18 model with batch-hard mining. The plot displays the ten identities with the largest numbers of images in the validation set.
+
+The cosine silhouette score was computed in the original embedding space using all validation images and identity labels, not only the ten identities shown in the figure. It increased from $-0.115$ before
+training to $0.135$ after training. This suggests improved separation between different identities, although the relatively low final score indicates that the clusters were not completely separated. The visualization also shows that some groups remain close or partially overlap with other
+identities.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{figures/TSNE_resnet18_unfrozen_hard_v1_10.png}
+    \caption{Two-dimensional t-SNE projections of validation embeddings before and after training ResNet-18 with an unfrozen backbone and batch-hard mining. Colors represent the ten validation identities with the most images. Silhouette scores are computed using all validation embeddings in the original embedding space.}
+    \label{embedding_geometry}
+\end{figure}
+
+We also evaluated the selected model on 1 000 sampled validation pairs: 500 pairs of images from the same identity and 500 pairs from different identities. Figure~\ref{validation_roc_distances} shows
+the ROC curve and the distribution of squared Euclidean distances between the embeddings in each pair.
+
+The model achieved a validation ROC-AUC of 0.9695. Same-identity pairs generally had smaller distances than different-identity pairs, indicating that the model learned a useful representation for pairwise verification. However, the distance distributions partially overlap, so no single threshold perfectly separates the sampled pairs.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{figures/ROC_dist_resnet18_unfrozen_hard_v1.png}
+    \caption{Pairwise verification on the validation set using the selected ResNet-18 model with an unfrozen backbone and batch-hard mining. Left: ROC curve. Right: distributions of squared Euclidean distances for same-identity and different-identity pairs.}
+    \label{validation_roc_distances}
 \end{figure}
 
 
 \section{Smart Gate Simulation}
 \label{sec:smartgate}
-In the simulated gate scenario, authorized staff identities are enrolled into an in-memory gallery. We sweep the decision threshold $\tau \in [0, 2]$ to examine the trade-off between False Rejection Rate (staff denied entry) and False Acceptance Rate (intruders granted access).
 
-\section{Conclusion and Discussion}
+We simulated an access gate using the ResNet-18 model with an unfrozen backbone and batch-hard mining. The model checkpoint was selected based on the lowest validation EER.
+
+The gallery contained one reference image for each of the 32 authorized identities. For each probe image the system computed an embedding and compared it with all gallery embeddings using squared Euclidean distance. The smallest distance was used for the access decision: the probe was
+accepted if this distance was less than or equal to a threshold $\tau$ and rejected otherwise.
+
+We evaluated the gate using 275 authorized and 381 impostor probe images. For a range of 100 thresholds between 0.05 and 1.60, we calculated the true acceptance rate (TAR), false acceptance rate (FAR), false rejection rate (FRR) and balanced accuracy (BAC), defined as:
+\begin{equation}
+    \mathrm{BAC} = \frac{\mathrm{TAR} + (1 - \mathrm{FAR})}{2}.
+\end{equation}
+
+We selected two operating thresholds. The first maximized BAC among the tested thresholds. The second, referred to here as the secure threshold, was the largest tested threshold for which FAR did not exceed 5\%. Table~\ref{gate_thresholds} presents the results.
+
+\begin{table}[htbp]
+    \centering
+    \caption{SmartGate performance at the selected operating thresholds.}
+    \label{gate_thresholds}
+    \begin{tabular}{lccccc}
+        \toprule
+        Operating point & Threshold & TAR & FAR & FRR & BAC \\
+        \midrule
+        Best BAC & 0.2535 & 82.5\% & 58.0\% & 17.5\% & 62.3\% \\
+        FAR $\leq 5\%$ & 0.0657 & 13.1\% & 3.7\% & 86.9\% & 54.7\% \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Figure~\ref{gate_distances} shows the distributions of minimum squared distances to the gallery. The substantial overlap between authorized and impostor probes makes it difficult to select a threshold
+that both accepts most authorized users and rejects most impostors.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.85\linewidth]{figures/GATE_dist_resnet18_unfrozen_hard_v1.png}
+    \caption{Distributions of minimum squared distances to the gallery for authorized and impostor probes. The vertical lines indicate the selected operating thresholds.}
+    \label{gate_distances}
+\end{figure}
+
+Figure~\ref{gate_thresholds} illustrates the effect of the threshold on TAR, FAR and BAC. At the best-BAC threshold the gate accepted 82.5\% of authorized probes but also accepted 58.0\% of impostor probes. At the secure threshold FAR decreased to 3.7\%, but at the same time 86.9\% of authorized probes were also rejected.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.85\linewidth]{figures/SmartGate_performance_resnet18_hard.png}
+    \caption{SmartGate TAR, FAR and BAC across decision thresholds. The vertical lines indicate the best-BAC threshold and the selected threshold satisfying the 5\% FAR limit.}
+    \label{gate_thresholds}
+\end{figure}
+
+These results indicate that the current gate implementation is not suitable for deployment. The best-BAC operating point admits too many impostors, while the stricter threshold rejects most authorized users.
+
+
+
+\section{Discussion and Conclusions}
 \label{sec:conclusion}
-We showed that metric embedding learning coupled with hard negative mining significantly outperforms naive representation transfer. Future work includes testing angular margins (e.g., ArcFace) and evaluating robustness to extreme illumination shifts.
+
+Training the backbone improved validation performance compared with freezing it. Among the evaluated ResNet-18 mining strategies, batch-hard mining achieved the lowest validation EER. However, good pairwise verification performance did not translate into reliable SmartGate operation. The best-BAC threshold admitted many impostors, while a stricter threshold rejected most authorized users.
+
+One possible explanation is that the gate compares each probe with the entire gallery and selects the smallest distance. An impostor may therefore be close to at least one reference image. The representation, architecture, lighting, pose and background may also affect performance.
+
+The gate thresholds were selected and evaluated on the same test probes and the training experiments were not repeated with different random seeds. The current system is not suitable for production deployment. Further improvements and evaluation on independent data are needed.
 
 \begin{ack}
-State any external libraries used beyond standard course materials, as well as declarations regarding Generative AI assistance in code debugging or writing.
+This project used PyTorch, torchvision, NumPy, pandas, scikit-learn, Matplotlib and Pillow. Generative AI was used to generate function templates, check their consistency with documentation and assist with
+debugging. A language model was also used to translate sentences in the report and improve language style.
 \end{ack}
 
 \bibliographystyle{plainnat}
