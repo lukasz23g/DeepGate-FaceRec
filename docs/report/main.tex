@@ -33,9 +33,9 @@
 \maketitle
 
 \begin{abstract}
-Traditional softmax classification heads are constrained to closed-set problem formulations, rendering them ineffective for biometric access systems where enrolled identities dynamically expand without retraining. In this report, we implement and evaluate a deep metric learning framework for open-set face verification simulating an automated smart gate. Using a pretrained convolutional backbone augmented with an $L_2$-normalized embedding projection head, we train the network using vectorised Triplet Margin Loss and online hard negative mining. We analyze the efficacy of different mining strategies (random vs. semi-hard vs. batch-hard) on embedding geometry, report standard biometric verification metrics (False Acceptance Rate, False Rejection Rate, and Equal Error Rate), and demonstrate the simulated gate's decision boundary under varying decision thresholds $\tau$.
+We evaluate face embeddings trained with triplet loss and online mining for open-set face verification. A ResNet-18 model with batch-hard mining achieved a validation EER of 0.076. However, in a simulated access gate, the best balanced-accuracy threshold accepted 58.0\% of impostor probes. These results highlight the gap between pairwise verification and
+gallery-based access control.
 \end{abstract}
-
 \section{Introduction}
 \label{sec:intro}
 
