@@ -80,7 +80,7 @@ The `models/` directory is ignored by Git. Trained checkpoints and training hist
 2. **Clone the repository**:
 
    ```bash
-   https://github.com/lukasz23g/DeepGate-FaceRec.git
+   git clone https://github.com/lukasz23g/DeepGate-FaceRec.git
    cd DeepGate-FaceRec
    ```
 
