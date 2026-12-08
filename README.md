@@ -77,11 +77,11 @@ The `models/` directory is ignored by Git. Trained checkpoints and training hist
     powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
     ```
 
-2. **Clone the repository**: clone your private fork in GitHub Classroom:
+2. **Clone the repository**:
 
    ```bash
-   git clone git@github.com:mim-dnn-homeworks/dnn-deepgate-facerec-USERNAME
-   cd dnn-deepgate-facerec-USERNAME
+   https://github.com/lukasz23g/DeepGate-FaceRec.git
+   cd DeepGate-FaceRec
    ```
 
 3. **Sync the virtual environment and all dependencies**: (uses ~6 GB of disk space)
