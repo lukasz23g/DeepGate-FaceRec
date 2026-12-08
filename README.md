@@ -235,6 +235,7 @@ import torch
 ```python
 # Ruff complains: Do not use mutable data structures for argument defaults (B006)
 
+
 def enroll_batch(identities: list[str] = []) -> None: ...
 ```
 
@@ -288,6 +289,7 @@ When a variable is typed as `T | None`, Mypy blocks attribute access until `None
 ```python
 # Mypy error: Item "None" of "Tensor | None" has no attribute "shape" [union-attr]
 
+
 def gallery_size(embeddings: torch.Tensor | None) -> int:
     return embeddings.shape[0]
 ```
@@ -307,6 +309,7 @@ Third-party helpers (such as `torchvision.transforms.Compose`) are typed as retu
 
 ```python
 # Mypy error: Returning Any from function declared to return "Tensor" [no-any-return]
+
 
 def preprocess(img: Image.Image, transform: transforms.Compose) -> torch.Tensor:
     return transform(img).unsqueeze(0)
@@ -329,8 +332,10 @@ Passing a `tuple` or `Path | None` into a parameter annotated as `list[Path]` or
 ```python
 # Mypy error: Argument 1 to "load_paths" has incompatible type "tuple[Path, ...]"; expected "list[Path]" [arg-type]
 
+
 def load_paths(paths: list[Path]) -> int:
     return len(paths)
+
 
 load_paths((Path("a.jpg"), Path("b.jpg")))
 ```
@@ -339,6 +344,7 @@ load_paths((Path("a.jpg"), Path("b.jpg")))
 
 ```python
 from collections.abc import Sequence
+
 
 def load_paths(paths: Sequence[Path]) -> int:
     return len(paths)
